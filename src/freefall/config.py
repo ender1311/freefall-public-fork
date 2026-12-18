@@ -123,6 +123,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # speed = "quality" and thinking = "on" let models think: more tokens billed.
+        "speed",
+        "thinking",
     }
 )
 
@@ -182,12 +185,50 @@ def check_base_url(vendor: str, url: str) -> None:
 DEFAULT_MAX_TURNS = 6
 DRIVE_MAX_TURNS = 10
 
+# The speed lever (README: Speed and quality). Each level sets these knobs
+# unless the user set that knob themselves (config file, FREEFALL_* or a flag).
+# "fast" is the tuned default; "fastest" trades screen detail and the done
+# check for time; "quality" sends a sharper screen, waits longer for apps and
+# lets thinking models think. 1280 is the top size: on the local planner
+# (Ollama qwen4) 1600 aimed worse than 1280 (29/45 vs 37/45 scenes hit).
+SPEEDS: dict[str, dict[str, Any]] = {
+    "fastest": dict(
+        max_edge=1024,
+        jpeg_quality=60,
+        verify_done=False,
+        app_response_timeout_s=1.0,
+        early_done_threshold=0.7,
+        thinking="off",
+        codex_effort="low",
+    ),
+    "fast": dict(
+        max_edge=1280,
+        jpeg_quality=70,
+        verify_done=True,
+        app_response_timeout_s=1.5,
+        early_done_threshold=0.8,
+        thinking="auto",
+        codex_effort="low",
+    ),
+    "quality": dict(
+        max_edge=1280,
+        jpeg_quality=80,
+        verify_done=True,
+        app_response_timeout_s=2.0,
+        early_done_threshold=0.9,
+        thinking="on",
+        codex_effort="medium",
+    ),
+}
+
 
 @dataclass
 class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
+    # fastest | fast | quality: sets the knobs in SPEEDS that the user left alone.
+    speed: str = "fast"
 
     # capture
     max_edge: int = 1280
@@ -209,6 +250,16 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # After the planner says done, ask the decider whether the screen shows it.
+    verify_done: bool = True
+    # After an acting turn, end the task when step_done is at least this sure.
+    early_done_threshold: float = 0.8
+    # Model thinking before the first command line: "off" (lowest setting each
+    # model takes), "on" (the model's own default), or "auto": Ollama thinks
+    # only on turns without an accessibility element list, where it must aim
+    # by eye (qwen4: 45/45 scenes hit thinking, 37/45 not); others treat auto
+    # as off. "" = from speed.
+    thinking: str = ""
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -337,6 +388,8 @@ class Config:
 
     def ollama_think(self, model: str) -> bool:
         """True when config keeps Ollama thinking on for `model`."""
+        if self.thinking == "on":
+            return True
         think = self.ollama.get("think", False)
         if isinstance(think, list):
             return model in think
@@ -400,13 +453,16 @@ def _checked(key: str, current: Any, value: Any) -> Any:
 
 
 def _checked_ollama(value: Any) -> dict[str, Any]:
-    """[ollama] table: think = true | false | ["model", ...]."""
+    """[ollama] table: think = true | false | ["model", ...]; keep_alive = "30m" (Ollama's duration)."""
     if not isinstance(value, dict):
         raise ValueError(f"config 'ollama' must be a table, got {value!r}")
     think = value.get("think", False)
     if not (isinstance(think, bool) or (isinstance(think, list) and all(isinstance(m, str) for m in think))):
         raise ValueError(f"config 'ollama.think' must be true, false or a list of model names, got {think!r}")
-    unknown = sorted(set(value) - {"think"})
+    keep = value.get("keep_alive", "30m")
+    if not isinstance(keep, str):
+        raise ValueError(f"config 'ollama.keep_alive' must be a duration string such as \"30m\", got {keep!r}")
+    unknown = sorted(set(value) - {"think", "keep_alive"})
     if unknown:
         raise ValueError(f"config 'ollama' has unknown keys: {', '.join(unknown)}")
     return dict(value)
@@ -588,6 +644,22 @@ def load_config(
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")
     cfg.named = frozenset(named)
+    cfg.speed = str(cfg.speed).strip().lower()
+    if cfg.speed not in SPEEDS:
+        raise ConfigError(
+            f"speed must be one of {', '.join(SPEEDS)}, not {cfg.speed!r} (check --speed, FREEFALL_SPEED or the config file)"
+        )
+    for key, value in SPEEDS[cfg.speed].items():
+        if key not in named or (key == "thinking" and not cfg.thinking):
+            setattr(cfg, key, value)
+    if cfg.thinking not in ("off", "on", "auto"):
+        raise ConfigError(
+            f"thinking must be off, on or auto, not {cfg.thinking!r} (check FREEFALL_THINKING or the config file)"
+        )
+    if not 256 <= cfg.max_edge <= 4096:
+        raise ConfigError(f"max_edge must be between 256 and 4096 pixels, not {cfg.max_edge}")
+    if not 1 <= cfg.jpeg_quality <= 100:
+        raise ConfigError(f"jpeg_quality must be between 1 and 100, not {cfg.jpeg_quality}")
     # Path("") is the current directory. Only store notes, tasks or logs
     # there if the user chose it explicitly (e.g. ".").
     if not cfg.data_dir.strip():

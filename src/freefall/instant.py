@@ -1,6 +1,8 @@
 """Instant commands: a small English grammar matched before any model call.
 
-    open <app or folder>       -> open "<name>"
+    open <app or folder>       -> open "<name>"  (a name nothing has goes to the model)
+    switch to | go to | launch | bring up <app>, bring <app> to (the) front
+                               -> open "<name>"  (opening a running app brings it forward)
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
@@ -11,6 +13,11 @@
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
+    copy | paste | cut | select all | redo | save   (and copiar, pegar, cortar, ...)
+                               -> press cmd+c | cmd+v | cmd+x | cmd+a | cmd+shift+z | cmd+s
+    scroll to the top | go to the bottom -> press cmd+up | cmd+down  (ctrl+home/end off macOS)
+    search for <words> | google <words> | look up <words>   (in a known browser only)
+                               -> press cmd+l; type "<words>"; press return
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
@@ -70,6 +77,13 @@ _PAGE_SCROLL = re.compile(
 )
 _PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
 _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
+# Switching apps is opening them: "switch to Slack", "bring Chrome to the front".
+# A name after an article is a place, not an app ("go to the next page").
+_SWITCH = re.compile(
+    r"^(?:switch\s+to|go\s+to|launch|bring\s+up)\s+(?!(?:a|an|the|my|this|that|some|top|bottom)\b)(.+)$"
+    r"|^bring\s+(?!(?:a|an|the|my|this|that|some)\b)(.+?)\s+(?:to\s+(?:the\s+)?front|forward|up)[.!]*$",
+    re.I,
+)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
@@ -90,6 +104,16 @@ _SHORTCUT_PHRASES = {
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "redo": r"redo(?:\s+(?:that|it|this))?|rehac(?:er|e)(?:\s+eso)?",
+    "copy": r"copy(?:\s+(?:that|it|this))?|copia(?:r)?(?:\s+eso)?",
+    "paste": r"paste(?:\s+(?:that|it|this|here))?|pega(?:r)?(?:\s+(?:eso|aqu[ií]))?",
+    "cut": r"cut(?:\s+(?:that|it|this))?|corta(?:r)?(?:\s+eso)?",
+    "select_all": r"select\s+(?:all|everything)|selecciona(?:r)?\s+todo",
+    "save": r"save(?:\s+(?:it|this|that|the\s+file))?|guarda(?:r)?(?:\s+(?:eso|el\s+archivo))?",
+    "top": (
+        r"(?:scroll|go|jump)\s+(?:back\s+)?to\s+(?:the\s+)?top(?:\s+of\s+(?:the|this)\s+page)?|back\s+to\s+(?:the\s+)?top"
+    ),
+    "bottom": r"(?:scroll|go|jump)\s+to\s+(?:the\s+)?bottom(?:\s+of\s+(?:the|this)\s+page)?",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -150,9 +174,24 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
-    return ("cmd" if mac else "control", key)
+    if name == "redo":
+        if mac:
+            return ("cmd", "shift", "z")
+        return ("control", "y") if resolve_platform(platform) == "windows" else ("control", "shift", "z")
+    if name in ("top", "bottom"):
+        if mac:
+            return ("cmd", "up" if name == "top" else "down")
+        return ("control", "home" if name == "top" else "end")
+    keys = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z", "copy": "c", "paste": "v", "cut": "x"}
+    keys.update(select_all="a", save="s")
+    return ("cmd" if mac else "control", keys[name])
 
+
+# "search for cheap flights to Lisbon" in a browser: the address bar searches.
+# A request that goes on ("... and open the first one") is a task for the model.
+_SEARCH = re.compile(r"^(?:search(?:\s+(?:the\s+web|google|online))?\s+for|google|look\s+up)\s+(.+)$", re.I)
+# "... on this page" is a find, "... in my email" another app's search: the model's.
+_SEARCH_TASKY = re.compile(r"\b(?:and|then)\b|\b(?:on|in)\s+(?:this|the|my)\b|[,;:]", re.I)
 
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
@@ -167,7 +206,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | search
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -211,6 +250,8 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    if not _TAB.match(request.rstrip(" .!")) and (switch := _SWITCH.match(request)):
+        request = "open " + (switch[1] or switch[2])
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -260,6 +301,14 @@ def match(
                 # bar" must not become `open "find bar"`.
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+
+    if (search := _SEARCH.match(s)) and is_browser(app):
+        quoted = _quoted(search[1])
+        query = quoted if quoted is not None else search[1].strip()
+        tasky = quoted is None and _SEARCH_TASKY.search(query)  # quoted words are searched as written
+        if query and len(query) <= 200 and query.isprintable() and not tasky:
+            mac = resolve_platform(platform) == "macos"
+            return Intent("search", text=query, keys=("cmd" if mac else "control", "l"))
 
     if verb == "type" and rest:
         q = _quoted(rest)
@@ -397,6 +446,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
+    if k == "search":
+        return ["press " + "+".join(intent.keys), "type " + quote(intent.text), "press return"]
     if k == "open":
         if error := link_error(intent.text):
             raise InstantError(error)

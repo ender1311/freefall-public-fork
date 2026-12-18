@@ -7,6 +7,10 @@ import io
 from PIL import Image, ImageChops, ImageStat
 
 THUMB = (96, 60)
+# A small change (a ticked box, typed letters, an opened message) barely moves
+# the screen-wide mean (0.02-1.2 measured on 1280x800 pages), but one thumbnail
+# cell changes by 37-124: so a cell this far off counts as changed too.
+LOCAL_CHANGE = 24
 
 
 def fit_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
@@ -58,7 +62,9 @@ class ChangeGate:
         """Return (keep, changed, score)."""
         th = thumbnail(img)
         score = diff_score(self.last_thumb, th)
-        changed = score >= self.threshold
+        changed = score >= self.threshold or (
+            self.last_thumb is not None and ImageChops.difference(self.last_thumb, th).getextrema()[1] >= LOCAL_CHANGE
+        )
         heartbeat = self.last_kept_t is None or (t - self.last_kept_t) >= self.heartbeat_s
         keep = changed or heartbeat
         if keep:

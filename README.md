@@ -158,7 +158,7 @@ flowchart LR
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
 - **Voice that stays on your Mac.** `--stt whisper-local` (Settings > Voice > "Voice stays on this Mac") turns speech into text on a local Whisper server on 127.0.0.1; other hosts, redirects and proxies are refused. See [Voice that stays on your Mac](#voice-that-stays-on-your-mac).
 - **Speak your language.** `--stt-language es` (or fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) goes to speech-to-text and tells the planner how to read you; commands stay English.
-- **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
+- **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", "switch to Slack", "copy", "paste", "scroll to the top", "search for ..." in a browser, and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
 - **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
 - **Realtime and computer-use models.** OpenAI Realtime, Gemini Live and Gemini Computer Use are supported providers.
@@ -396,7 +396,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
+Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set: a risk word in the task, such as "buy" in "add buy milk to my list", makes a step ask; one yes covers the rest of that task's steps that ask only for that reason, while a button named Buy, Pay, Send or Delete asks every time, and typing asks only when the task or the text mentions a password or other credential).
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
@@ -440,6 +440,54 @@ The model adds its time to first token: 1.2 s median for Gemini 3.1 Flash Lite t
 
 Measured from the end of speech to feedback, the first action and the first answer: [BENCHMARKS.md](BENCHMARKS.md). The benchmark runs offline with no model or network (`make bench-speed`), and the page is rendered from the committed raw runs.
 
+## Speed and quality
+
+Speed comes first, then quality. One setting trades between them: **Settings > Models > Speed** in the app, `speed = "..."` in `~/.config/freefall/config.toml`, `FREEFALL_SPEED`, or `--speed` on `run` and `serve`.
+
+| | fastest | fast (default) | quality |
+|---|---|---|---|
+| Screenshot long edge (`max_edge`) | 1024 px | 1280 px | 1280 px |
+| JPEG quality (`jpeg_quality`) | 60 | 70 | 80 |
+| Check that a task really finished (`verify_done`) | off | on | on |
+| Longest wait for an app to react (`app_response_timeout_s`) | 1.0 s | 1.5 s | 2.0 s |
+| Stop early when the decider is this sure it is done (`early_done_threshold`) | 0.7 | 0.8 | 0.9 |
+| Model thinking (`thinking`) | off | auto | the model's own default |
+| Codex reasoning effort (`codex_effort`) | low | low | medium |
+
+`auto` thinking is for local models: on Ollama the planner thinks only on turns where it has to aim by eye (the app gave no accessibility element list) or where its last reply had no command line. Other providers treat `auto` as off. Screenshots stop at 1280 px because the local planner aims worse on bigger ones.
+
+Measured on the local planner (Ollama `qwen4`, Mac M5 Max), on 15 tasks over 8 rendered Mac screens (clicks, form fields, answers), 3 runs each, first turn only:
+
+| | tasks right | first action (median) |
+|---|---|---|
+| fast, no element list, thinking off | 37 of 45 | 0.6 s |
+| fast, no element list, `auto` (thinks) | 45 of 45 | 1.0 s |
+| fast, with the element list (no thinking) | 42-44 of 45 | 0.2-0.9 s |
+| 1600 px screenshots, thinking off | 29 of 45 | 0.9 s |
+
+A reply that misses its command line is retried at once, with thinking on, so the element-list misses cost one more turn, not the task. Thinking turns use low effort, which halves qwen4's thinking and kept 45 of 45.
+
+End to end, the same planner finished 13 of 14 multi-step runs on small working web apps (reply to an email and send it, fill and submit a sign-up form, add and tick to-dos, search a shop and open the cheapest result, scroll to a file, read a tracking number), with a median of 3.9 s per task; the miss was an `open` line the test page could not run.
+
+Any knob you set yourself wins over the level, so `speed = "fastest"` with `max_edge = 1280` keeps sharp screenshots and drops the rest. The Mac app takes the screenshot size and quality from the brain it connects to; the Windows and Linux previews keep their own. A cloned repo's `./freefall.toml` cannot set `speed` or `thinking`, because thinking is billed.
+
+To see what each level costs on your model, on your screen:
+
+```bash
+freefall bench planner --provider ollama:qwen4 --provider-n 3   # one planner turn per run, nothing is executed
+```
+
+It prints the time to the first token, to the first command line (when the first action can start) and to the whole reply, for each level. On a cloud model each run is one paid call.
+
+Bigger levers than the setting, in order:
+
+1. **The model.** Time to the first command line is most of the wait. A fast vision model (a Flash or Lite tier, Haiku) answers in about a second; a large model on your own Mac can take many. If `bench planner` shows more than about 3 seconds to the first line at `fastest`, pick a faster model before tuning anything else.
+2. **Instant commands.** The phrases in [Command grammar](#command-grammar) run with no model at all.
+3. **A local model that stays loaded.** With Ollama, Freefall loads the model when the app connects and keeps it loaded for 30 minutes after each request (`[ollama] keep_alive = "30m"`; any Ollama duration, `"-1"` for always). Another program using a different large Ollama model at the same time makes Ollama swap them, and each request then waits for a full load.
+4. **The decision model.** `local` is instant and checks nothing on the screen; `openai:gpt-6-luna` adds a few hundred milliseconds to risky actions and the done check, and catches more mistakes.
+
+Thinking is off by default on every cloud provider that has a switch for it (Ollama uses `auto`, above): Gemini Flash takes its lowest thinking level, OpenRouter and DeepSeek turn reasoning off, Ollama turns `think` off, and OpenAI reasoning models get the lowest effort they accept. Anthropic models answer without extended thinking. The Anthropic system prompt is cached between turns, and every provider reuses its HTTPS connection.
+
 ## Freefall compared
 
 <p align="center">
@@ -482,7 +530,11 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
-| open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
+| open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name. A name no app or folder has ("open my Chrome session") goes to the model instead. |
+| switch to Slack, go to Chrome, launch Safari, bring Chrome to the front | `open "..."`, which brings an app that is already running forward (in Drive) |
+| copy, paste, cut, select all, undo, redo, save | `press cmd+c` and so on (ctrl off macOS; redo is ctrl+y on Windows) |
+| scroll to the top, go to the bottom | `press cmd+up`, `press cmd+down` (ctrl+home and ctrl+end off macOS) |
+| search for cheap flights, google the weather, look up Lisbon | in a known browser only: `press cmd+l`, `type "..."`, `press return`. A request that goes on ("... and open the first one") goes to the model. |
 | open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain with a real top-level domain and opens it in the default browser. One spoken full stop is dropped ("Open Amazon.com."); an app name such as "Open Notes." still opens the app. Private mode requires the shared browser. |
 | open mailto:hello@example.com?subject=Hello%20there | Start a draft in the default mail app. Only `subject` and `body` are supported. Private mode refuses mail drafts. |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |

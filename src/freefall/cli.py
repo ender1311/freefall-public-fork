@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import SPEEDS, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -97,6 +97,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "speed": getattr(args, "speed", None),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -1009,6 +1010,8 @@ async def _run_async(args, cfg: Config) -> int:
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
             app_response_timeout_s=cfg.app_response_timeout_s,
+            verify_done=cfg.verify_done,
+            early_done_threshold=cfg.early_done_threshold,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
             dry_run=not live,
@@ -1375,6 +1378,10 @@ def cmd_bench(args) -> int:
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2
+    if args.target == "planner":
+        from .bench_planner import bench_planner
+
+        return asyncio.run(bench_planner(cfg, lambda edge: backend.grab(display, edge), max(1, args.provider_n)))
     grabs, encs, sizes = [], [], []
     for _ in range(args.n):
         t0 = time.perf_counter()
@@ -1427,6 +1434,10 @@ def cmd_models(args) -> int:
 
 
 # ------------------------------------------------------------------------ main
+SPEED_HELP = (
+    "fastest: smaller screenshots, no done check, no thinking; fast (default); "
+    "quality: sharper screenshots, longer waits for apps, thinking models think"
+)
 STT_LANGUAGE_HELP = (
     "spoken language as an ISO 639-1 code (es, fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) "
     "or auto (default): sent to speech-to-text and named in the planner prompt"
@@ -1465,6 +1476,7 @@ def build_parser() -> argparse.ArgumentParser:
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument("--speed", choices=list(SPEEDS), help=SPEED_HELP)
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
@@ -1517,12 +1529,16 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser(
+        "bench",
+        help="measure capture and provider latency, each speed level on your planner (bench planner), "
+        "or Live mode vs the planner (bench live)",
+    )
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "planner", "live"])
     b.add_argument("-n", type=int, default=10)
-    b.add_argument("--provider", help="also ping this provider")
-    b.add_argument("--provider-n", type=int, default=3)
+    b.add_argument("--provider", help="also ping this provider (bench planner: the planner to time)")
+    b.add_argument("--provider-n", type=int, default=3, help="pings, or planner turns per speed level")
     lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
     lb.add_argument("--runs", type=int, default=10)
     lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
@@ -1556,6 +1572,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument("--speed", choices=list(SPEEDS), help=SPEED_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(

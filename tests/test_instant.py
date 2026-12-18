@@ -78,6 +78,22 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("switch to Slack", "open", dict(text="Slack")),
+        ("go to Chrome", "open", dict(text="Chrome")),
+        ("bring chrome to front", "open", dict(text="chrome")),
+        ("Bring Google Chrome to the front.", "open", dict(text="Google Chrome")),
+        ("launch Safari please", "open", dict(text="Safari")),
+        ("go to the next tab", "press", dict(keys=("control", "tab"))),
+        ("copy", "press", dict(keys=("cmd", "c"))),
+        ("paste that", "press", dict(keys=("cmd", "v"))),
+        ("cut it", "press", dict(keys=("cmd", "x"))),
+        ("select all", "press", dict(keys=("cmd", "a"))),
+        ("redo", "press", dict(keys=("cmd", "shift", "z"))),
+        ("save the file", "press", dict(keys=("cmd", "s"))),
+        ("pegar", "press", dict(keys=("cmd", "v"))),
+        ("scroll to the top", "press", dict(keys=("cmd", "up"))),
+        ("go to top", "press", dict(keys=("cmd", "up"))),
+        ("go to the bottom of the page", "press", dict(keys=("cmd", "down"))),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -105,6 +121,12 @@ def test_grammar_matches(text, kind, extra):
         "   ",
         "type",
         "open",
+        "go to settings and turn on dark mode",
+        "switch to the inbox then reply to Anna",
+        "go to the next page of results",
+        "copy the link to Anna",
+        "save it as a PDF",
+        "search for cats",  # no browser known
     ],
 )
 def test_everything_else_goes_to_the_model(text):
@@ -528,7 +550,12 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 ):
     as_brain_host(monkeypatch, "macos")
     net = NoNetwork(monkeypatch)
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    if refusal == "open_not_found":
+        # With a planner key the task goes to the planner instead
+        # (test_an_open_nothing_answers_to_goes_to_the_model).
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
 
     async def run():
         async with client("background", decider="fake") as (ws, s):
@@ -544,3 +571,55 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+def test_an_open_nothing_answers_to_goes_to_the_model(monkeypatch):
+    """open "Chrome session" finds no app: the same task goes to the planner."""
+    built = []
+
+    class Planner:
+        name = "fake:test"
+        timing = None
+
+        async def stream(self, *a, **kw):
+            yield 'done "ok"\n'
+
+    def provider(*args, **kwargs):
+        built.append(args[0])
+        return Planner()
+
+    monkeypatch.setattr("freefall.server.session.get_provider", provider)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    async def run():
+        async with client("dry-run", decider="fake") as (ws, s):
+            await send(ws, "input.text.append", text="open my Chrome session.")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Chrome session"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            await until(ws, "computer.label.updated", label="Thinking")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])  # the model's done line
+            await asyncio.wait_for(s.job, 3)
+            assert s.current is None
+
+    asyncio.run(run())
+    assert built == ["openai:gpt-6-luna"]
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+def test_edit_and_jump_keys_off_macos(platform):
+    keys = lambda text: instant.match(text, platform=platform).keys  # noqa: E731
+    assert keys("copy") == ("control", "c") and keys("select all") == ("control", "a")
+    assert keys("redo") == (("control", "y") if platform == "windows" else ("control", "shift", "z"))
+    assert keys("scroll to the bottom") == ("control", "end")
+
+
+def test_search_types_into_the_address_bar_only_in_a_browser():
+    m = instant.match("search for cheap flights to Lisbon", platform="macos", app="Google Chrome")
+    assert instant.plan(m, 100, 100) == ["press cmd+l", 'type "cheap flights to Lisbon"', "press return"]
+    m = instant.match('google "a, b"', platform="windows", app="msedge")
+    assert instant.plan(m, 100, 100) == ["press control+l", 'type "a, b"', "press return"]
+    assert instant.match("look up the weather", platform="macos", app="Notes") is None
+    assert instant.match("search for anna's email and reply", platform="macos", app="Safari") is None
+    assert instant.match("search for Jev on this page", platform="macos", app="Safari") is None
+    assert instant.match("search for invoices in my email", platform="macos", app="Safari") is None

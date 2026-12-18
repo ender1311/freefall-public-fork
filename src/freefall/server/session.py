@@ -51,7 +51,7 @@ MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
-WARM_VENDORS = {"chatgpt", "codex"}
+WARM_VENDORS = {"chatgpt", "codex", "ollama"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -501,6 +501,8 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            # The speed setting's screen size and quality (config SPEEDS).
+            capture=dict(max_edge=self.cfg.max_edge, jpeg_quality=self.cfg.jpeg_quality),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -1017,6 +1019,8 @@ class Session:
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
+                verify_done=cfg.verify_done,
+                early_done_threshold=cfg.early_done_threshold,
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
                 guide=guide,
@@ -1334,6 +1338,18 @@ class Session:
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
+    def planner_handoff(self, decider=None):
+        """A planning brain for a request the instant grammar could not run, or
+        None when the planner cannot take it (no key, scripted outside dry-run)."""
+        try:
+            self.require_key(self.cfg.provider)
+            if scripted(self.cfg.provider) and not self.scripted_ok(self.mode):
+                return None
+            return self.brain(decider=decider, planning=True)
+        except Exception as exc:
+            log(f"instant handoff to the planner failed: {error_text(exc)}")
+            return None
+
     def pointer_px(self, frame):
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
@@ -1346,6 +1362,7 @@ class Session:
         client acknowledgements as a model's lines; no model is called."""
         b = None
         status = "stopped"
+        handoff = None
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
@@ -1374,8 +1391,12 @@ class Session:
                         else "stopped"
                     )
                 )
-                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                # "open my Chrome session" is no app name: let the model read the request.
+                if intent.kind == "open" and why.startswith("open_not_found"):
+                    handoff = self.planner_handoff(decider)
+                if handoff is None:
+                    why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                    await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
         except AgentActing as exc:
@@ -1401,6 +1422,10 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        if handoff is not None:
+            self.stopped.discard(t.id)
+            await self.plan(handoff, t)  # plan() finishes the task
+            return
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

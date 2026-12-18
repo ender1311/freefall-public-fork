@@ -30,9 +30,12 @@ class DeepSeekProvider(OpenAICompatibleProvider):
         p = super().payload(messages, images, max_tokens)
         # Thinking is on by default at high effort. It would delay the first
         # command and can use up max_tokens before any command is written.
-        p["thinking"] = {"type": "disabled"}
+        if not self.think:  # thinking "on": speed = "quality"
+            p["thinking"] = {"type": "disabled"}
         return p
 
 
 def create(model: str, config) -> DeepSeekProvider:
-    return DeepSeekProvider(model, config.api_key("deepseek"), config.base_url("deepseek"))
+    p = DeepSeekProvider(model, config.api_key("deepseek"), config.base_url("deepseek"))
+    p.think = getattr(config, "thinking", "off") == "on"
+    return p

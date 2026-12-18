@@ -382,9 +382,17 @@
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
+        "capture": {
+          "type": "object", "additionalProperties": false,
+          "description": "Screen frames the brain wants (its speed setting): the long edge in pixels and the JPEG quality. A client that cannot follow keeps its own.",
+          "properties": {
+            "max_edge": {"type": "integer", "minimum": 256, "maximum": 4096},
+            "jpeg_quality": {"type": "integer", "minimum": 1, "maximum": 100}
+          }
+        },
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
-      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "stt": "off", "voice_local": false}]
+      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "stt": "off", "voice_local": false, "capture": {"max_edge": 1280, "jpeg_quality": 70}}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",

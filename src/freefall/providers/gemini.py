@@ -160,4 +160,6 @@ class GeminiProvider:
 
 
 def create(model: str, config) -> GeminiProvider:
-    return GeminiProvider(model, config.api_key("gemini"), config.base_url("gemini"))
+    # thinking "on" (speed = "quality"): the model's own default thinking.
+    thinking = None if getattr(config, "thinking", "off") == "on" else "auto"
+    return GeminiProvider(model, config.api_key("gemini"), config.base_url("gemini"), thinking=thinking)
