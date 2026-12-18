@@ -403,6 +403,18 @@ public enum BrainLaunch {
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
 
+    /// The brain's speed setting (`serve --speed`): what each trades, in Settings' words.
+    public static let speeds: [(id: String, name: String, note: String)] = [
+        ("fastest", "Fastest", "Smaller screenshots and no second check when a task ends. Quickest replies, but small text may be\u{00A0}misread."),
+        ("fast", "Fast", "Quick replies with a check that each task really finished. A local model thinks only when it has to aim by eye. The setting Freefall is tuned\u{00A0}for."),
+        ("quality", "Best quality", "Sharper screenshots, more time for slow apps, and models that think before every step. Slower, and paid models cost\u{00A0}more."),
+    ]
+
+    /// `--speed` for a known setting only, so a stored value can never inject another flag.
+    public static func speedArguments(_ speed: String) -> [String] {
+        speeds.contains(where: { $0.id == speed }) ? ["--speed", speed] : []
+    }
+
     /// Pick the command: the brain bundled in the app (DMG build), then the
     /// recorded venv Python, then the venv next to the app, then `uv run` in
     /// the repo. `exists` is injected for tests. The model goes as

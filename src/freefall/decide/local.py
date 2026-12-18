@@ -210,6 +210,21 @@ def risky(text: str) -> bool:
     return False
 
 
+# The credential words of the lists above. Typing is judged by these alone
+# (safety/gate.py): typing a password hands it to whatever field has focus,
+# while typing "buy milk" or "send" buys or sends nothing.
+CREDENTIALS = re.compile(
+    r"\b(passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|contraseñas?|"
+    r"mots? de passe|passwort|passwörter|kennwort|kennwörter|senhas?|пароль|пароли|пароля|паролем)\b"
+    "|كلمة المرور|كلمات المرور|كلمة السر|पासवर्ड|密码|密碼|パスワード|비밀번호|암호(?!화)",
+    re.I,
+)
+
+
+def mentions_credentials(text: str) -> bool:
+    return any(CREDENTIALS.search(t.replace("_", " ")) for t in readings(text))
+
+
 def imperative(text: str) -> bool:
     return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
 

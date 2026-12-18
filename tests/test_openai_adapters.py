@@ -30,6 +30,7 @@ def mock_http(handler):
         patch("httpx.AsyncClient", return_value=client),
         patch("freefall.decide.openai_decisions.client", return_value=client),
         patch("freefall.decide.nemotron.client", return_value=client),
+        patch("freefall.providers.openai_responses.client", return_value=client),
     ):
         yield client
 
@@ -260,3 +261,52 @@ class AdapterTests(IsolatedAsyncioTestCase):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
             with self.assertRaisesRegex(ProviderError, "HTTP 503"):
                 await anext(stream)
+
+    async def test_responses_asks_for_the_lowest_reasoning_effort_the_model_takes(self):
+        sent = []
+
+        def handle(request):
+            effort = json.loads(request.content).get("reasoning", {}).get("effort")
+            sent.append(effort)
+            if effort == "none":
+                return httpx.Response(
+                    400, json={"error": {"message": "Unsupported value: 'none' for reasoning.effort"}}
+                )
+            return httpx.Response(200, content=b'data: {"type":"response.output_text.delta","delta":"ok"}\n\n')
+
+        with mock_http(handle):
+            stream = OpenAIResponses("test-effort-model", api_key="test").stream([Message("user", "Hi")])
+            self.assertEqual(await anext(stream), "ok")
+            # The next task's provider skips the effort this model refused.
+            stream = OpenAIResponses("test-effort-model", api_key="test").stream([Message("user", "Hi")])
+            self.assertEqual(await anext(stream), "ok")
+        self.assertEqual(sent, ["none", "minimal", "minimal"])
+
+    async def test_responses_drops_reasoning_for_a_model_without_it(self):
+        sent = []
+
+        def handle(request):
+            body = json.loads(request.content)
+            sent.append(body.get("reasoning"))
+            if "reasoning" in body:
+                return httpx.Response(
+                    400, json={"error": {"message": "Unsupported parameter: 'reasoning.effort' is not supported"}}
+                )
+            return httpx.Response(200, content=b'data: {"type":"response.output_text.delta","delta":"ok"}\n\n')
+
+        with mock_http(handle):
+            stream = OpenAIResponses("test-no-reasoning-model", api_key="test").stream([Message("user", "Hi")])
+            self.assertEqual(await anext(stream), "ok")
+        self.assertEqual(sent, [{"effort": "none"}, None])
+
+    async def test_responses_thinking_on_sends_the_models_own_effort(self):
+        sent = []
+
+        def handle(request):
+            sent.append(json.loads(request.content).get("reasoning"))
+            return httpx.Response(200, content=b'data: {"type":"response.output_text.delta","delta":"ok"}\n\n')
+
+        with mock_http(handle):
+            stream = OpenAIResponses("test-think-model", api_key="test", think=True).stream([Message("user", "Hi")])
+            self.assertEqual(await anext(stream), "ok")
+        self.assertEqual(sent, [None])

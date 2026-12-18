@@ -27,7 +27,9 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         convo[-1]["content"] = blocks + convo[-1]["content"]
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
-        payload["system"] = system
+        # Cached: every turn starts with the same prompt, so later turns skip
+        # reading it again (faster first token, cheaper input).
+        payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     return payload
 
 

@@ -487,9 +487,20 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var stt: String? = nil
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    /// Screen frames the brain wants (its speed setting). Absent from older brains.
+    public var capture: CaptureHint? = nil
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
+}
+
+public struct CaptureHint: Codable, Equatable, Sendable {
+    public var max_edge: Int?
+    public var jpeg_quality: Int?
+    public init(max_edge: Int? = nil, jpeg_quality: Int? = nil) {
+        self.max_edge = max_edge
+        self.jpeg_quality = jpeg_quality
+    }
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

@@ -7,7 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
-from ._http import _safe_error_text
+from ._http import _safe_error_text, client
 from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 
 
@@ -27,15 +27,29 @@ def inputs(messages, images):
     return items
 
 
+LOW_EFFORTS = ("none", "minimal", "low")
+# model -> the efforts still worth trying, shared by every task in this process.
+_efforts: dict[str, list[str]] = {}
+
+
+def _rejects_reasoning(status: int, reason: str) -> bool:
+    return status == 400 and ("reasoning" in reason.lower() or "effort" in reason.lower())
+
+
 class OpenAIResponses:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
+    def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1", think=False):
         self.model = model
         self.name = f"openai:{model}"
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        # Reasoning models think at medium effort unless told: seconds before
+        # the first command line. Try the lowest efforts first; a model that
+        # takes none of them (or no reasoning at all) gets the field dropped.
+        # thinking "on" (speed = "quality"): the model's own default.
+        self.efforts = [] if think else _efforts.setdefault(model, list(LOW_EFFORTS))
 
     async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
         self.timing = StreamTiming()
@@ -51,12 +65,19 @@ class OpenAIResponses:
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        async with httpx.AsyncClient(timeout=60) as client:
-            async with client.stream(
+        # The pooled client keeps the TLS connection between turns.
+        while True:
+            sent = self.efforts[0] if self.efforts else None
+            if sent:
+                body["reasoning"] = {"effort": sent}
+            else:
+                body.pop("reasoning", None)
+            async with client(self.base_url).stream(
                 "POST",
                 f"{self.base_url}/responses",
                 headers={"Authorization": f"Bearer {key}"},
                 json=body,
+                timeout=httpx.Timeout(60.0, connect=10.0),
             ) as response:
                 self.timing.mark_headers()
                 host = httpx.URL(self.base_url).host
@@ -64,6 +85,13 @@ class OpenAIResponses:
                     # The body says why (invalid_api_key, model_not_found,
                     # rate_limit_exceeded); keys are scrubbed from it.
                     reason = _safe_error_text(await response.aread(), limit=200)
+                    if sent and _rejects_reasoning(response.status_code, reason):
+                        if "unsupported parameter" in reason.lower():
+                            self.efforts.clear()  # no reasoning at all (gpt-4.1)
+                        elif self.efforts[:1] == [sent]:  # another task may have moved on already
+                            self.efforts.pop(0)  # remembered for the next task
+                        self.timing = StreamTiming()
+                        continue
                     raise ProviderError(
                         f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
                         status=response.status_code,
@@ -122,4 +150,5 @@ def create(model, config):
         model,
         api_key=config.api_key("openai"),
         base_url=config.base_url("openai") or "https://api.openai.com/v1",
+        think=getattr(config, "thinking", "off") == "on",
     )

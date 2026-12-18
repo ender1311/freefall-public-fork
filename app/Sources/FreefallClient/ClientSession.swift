@@ -383,6 +383,7 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        brainCapture = c.capture
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -485,8 +486,13 @@ public final class ClientSession {
         ]
     }
 
+    /// The frame size and quality the brain asked for (its speed setting).
+    var brainCapture: CaptureHint?
+
     func configCapture() -> CaptureOptions {
         var o = config.capture
+        if let e = brainCapture?.max_edge { o.maxEdge = min(max(e, 256), 4096) }
+        if let q = brainCapture?.jpeg_quality { o.jpegQuality = Double(min(max(q, 1), 100)) / 100 }
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).

@@ -977,6 +977,10 @@ def test_change_gate():
     keep, changed, score = g.check(white, 0.4)
     assert keep and changed and score > 200
     assert g.check(white, 1.5)[:2] == (True, False)  # heartbeat
+    ticked = white.copy()
+    ticked.paste("black", (20, 20, 32, 32))  # a ticked checkbox: under 1% of the screen
+    keep, changed, score = g.check(ticked, 1.6)
+    assert keep and changed and score < 2.0
 
 
 def test_ring_wait_for_change():

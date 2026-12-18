@@ -185,6 +185,14 @@ struct SettingsView: View {
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
+            Picker("Speed", selection: Binding(get: { state.brainSpeed }, set: { speed in
+                state.brainSpeed = speed
+                state.brainSettingsChanged()
+            })) {
+                ForEach(BrainLaunch.speeds, id: \.id) { Text($0.name).tag($0.id) }
+            }.pickerStyle(.segmented)
+            Text(BrainLaunch.speeds.first(where: { $0.id == state.brainSpeed })?.note ?? "")
+                .font(T.callout).foregroundStyle(P.ink2)
             ChatGPTPlanRow(state: state)
         }
     }

@@ -30,6 +30,17 @@ import FreefallCore
         #expect(session.configCapture().targetApp == config.targetApp)
     }
 
+    @Test func framesFollowTheBrainsSpeedSettingWithinBounds() {
+        let session = ClientSession(config: SessionConfig())
+        #expect(session.configCapture().maxEdge == 1280)  // an older brain says nothing
+        session.brainCapture = CaptureHint(max_edge: 1024, jpeg_quality: 60)
+        #expect(session.configCapture().maxEdge == 1024)
+        #expect(session.configCapture().jpegQuality == 0.6)
+        session.brainCapture = CaptureHint(max_edge: 99999, jpeg_quality: 0)
+        #expect(session.configCapture().maxEdge == 4096)
+        #expect(session.configCapture().jpegQuality == 0.01)
+    }
+
     @Test func distinguishesMissingSelectionFromOtherCaptureFailures() {
         var config = SessionConfig()
         config.captureMode = .app

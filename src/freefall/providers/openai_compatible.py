@@ -6,10 +6,12 @@ from __future__ import annotations
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
+import httpx
+
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
-from ._http import sse_json
+from ._http import client, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 OLLAMA_PORT = 11434
@@ -44,6 +46,17 @@ class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
     vendor = "openai-compatible"
+    think = False  # subclasses with their own thinking switch (OpenRouter, DeepSeek)
+    # Ollama only: how long the model stays loaded after a request ("30m").
+    # Without it Ollama unloads after 5 minutes and the next request waits
+    # for a cold load (tens of seconds for a large model).
+    keep_alive = ""
+    # Ollama only. think_auto: thinking = "auto", think on turns the loop
+    # marks think_now (no element list, or the last reply had no command).
+    # think_tokens: added to max_tokens when thinking, which Ollama counts.
+    think_auto = False
+    think_now = False
+    think_tokens = 0
 
     def __init__(
         self,
@@ -77,11 +90,31 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)
-        if self.think_off:
+        auto = self.think_off and self.think_auto and self.think_now
+        if self.think_off and not auto:
             p.update(OLLAMA_THINK_OFF)
-        elif self.reasoning_effort:
-            p["reasoning_effort"] = self.reasoning_effort
+        else:
+            p["max_tokens"] += self.think_tokens
+            # auto: low effort halves qwen4's thinking (about 100 tokens, not
+            # 200-300) and still hit 45/45 scenes; config reasoning_effort wins.
+            effort = self.reasoning_effort or ("low" if auto else "")
+            if effort:
+                p["reasoning_effort"] = effort
+        if self.keep_alive:
+            p["keep_alive"] = self.keep_alive
         return p
+
+    async def warm(self) -> None:
+        """Ollama: load the model now, while the user is still talking, so the
+        first request does not wait for it. Nothing about the screen is sent."""
+        if not self.keep_alive:
+            return
+        origin = self.base_url.removesuffix("/").removesuffix("/v1")
+        await client(self.base_url).post(
+            f"{origin}/api/generate",
+            json={"model": self.model, "keep_alive": self.keep_alive},
+            timeout=httpx.Timeout(300.0, connect=5.0),
+        )
 
     async def stream(
         self,
@@ -134,8 +167,9 @@ def is_ollama(vendor: str, base_url: str) -> bool:
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
-    think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
-    return OpenAICompatibleProvider(
+    ollama = is_ollama(vendor, base_url)
+    think_off = ollama and not config.ollama_think(model)
+    p = OpenAICompatibleProvider(
         model,
         config.api_key(key_vendor),
         base_url,
@@ -143,3 +177,8 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
         think_off=think_off,
         reasoning_effort=config.reasoning_effort,
     )
+    if ollama:
+        p.keep_alive = config.ollama.get("keep_alive", "30m")
+        p.think_auto = config.thinking == "auto"
+        p.think_tokens = 1500
+    return p

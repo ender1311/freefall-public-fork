@@ -74,7 +74,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, LocalDecider, mentions_credentials, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -1585,6 +1585,10 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    # Set when only the task's wording made the keyword check ask ("buy milk"
+    # in the task, a click on an unknown target): the task line. One yes per
+    # task covers the rest of them (SafetyGate.approved_task).
+    task_wording: str = ""
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1644,6 +1648,9 @@ class SafetyGate:
         self.live = live
         self.confirmations = confirmations
         self.held: set[str] = set()
+        # The task line the user said yes to for a task_wording verdict; the
+        # brain clears it when a run starts.
+        self.approved_task: str | None = None
         # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
         # The server gives every gate of a session the session's record.
         self.line = TypedLine()
@@ -1875,7 +1882,10 @@ class SafetyGate:
         t0 = time.perf_counter()
         answers = None
         backend = ""
-        if self.decider is not None:
+        # The keyword check itself is the decider (--decider local): scored
+        # below, so typing gets the same credentials-only rule there.
+        keyword = isinstance(self.decider, LocalDecider)
+        if self.decider is not None and not keyword:
             try:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
@@ -1913,7 +1923,12 @@ class SafetyGate:
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        judged = text if keyword or not what or is_focus_key(cmd) else action
+        if cmd.verb in TEXT_VERBS and not has_line_break(cmd.args["text"]):
+            # Typing presses nothing: the click or Return that submits it is
+            # judged. Only credentials count, from the task or the text.
+            judged = text if mentions_credentials(text) else f"Proposed action: type{target}"
+        answers = await self.fallback.decide([question], text=judged)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)
@@ -1983,6 +1998,8 @@ class SafetyGate:
                 v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
             elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                if not floor and backend.startswith("local") and not risky(cmd.raw):
+                    v.task_wording = context.split("\n", 1)[0]
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
                 # same press on button "Delete selected" scored 0.93, 0.70 and
@@ -2083,6 +2100,8 @@ class SafetyGate:
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
         v = self.ordered_verdict(cmd, v)
+        if v.action == "confirm" and v.task_wording and v.task_wording == self.approved_task:
+            v.action, v.reason = "allow", v.reason + " (confirmed earlier in this task)"
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:
@@ -2092,6 +2111,8 @@ class SafetyGate:
                     ok = False
             if ok:
                 v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+                if v.task_wording:
+                    self.approved_task = v.task_wording
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":

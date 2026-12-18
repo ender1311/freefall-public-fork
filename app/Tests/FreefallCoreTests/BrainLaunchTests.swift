@@ -167,6 +167,14 @@ import Testing
         #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"])
     }
 
+    @Test func speedSettingBecomesAServeArgument() {
+        #expect(BrainLaunch.speeds.map(\.id) == ["fastest", "fast", "quality"])
+        #expect(BrainLaunch.speedArguments("fastest") == ["--speed", "fastest"])
+        // A stored value that is not a known setting never reaches the command line.
+        #expect(BrainLaunch.speedArguments("--provider") == [])
+        #expect(BrainLaunch.speedArguments("") == [])
+    }
+
     @Test func voiceSettingsBecomeServeArguments() throws {
         #expect(BrainLaunch.Voice().serveArguments == [])
         #expect(BrainLaunch.Voice(local: true).serveArguments == ["--stt", "whisper-local"])

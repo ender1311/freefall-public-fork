@@ -462,6 +462,7 @@ class Brain:
         self.user_idle = user_idle
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
+        self._no_commands = False  # the last turn wrote no command line
         self.transcript: list[str] = []
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
@@ -1828,6 +1829,9 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
+        # thinking = "auto": a local planner thinks only when it must aim by
+        # eye (no element list) or its last reply had no command line.
+        self.provider.think_now = not table or self._no_commands
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
@@ -1987,6 +1991,7 @@ class Brain:
                 f"The {len(skipped)} line(s) after the rejected line did not run: {shown}. "
                 "Look at the new screenshot and plan from there."
             )
+        self._no_commands = n_cmds == 0
         if n_cmds == 0 and not cut and not skipped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
@@ -2320,6 +2325,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self.gate.approved_task = None  # a yes for one task's wording never carries over
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
